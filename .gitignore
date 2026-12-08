@@ -1,0 +1,11 @@
+# Clone of another student's repo (installation exercise)
+Test_intsallation/
+
+# DL checkpoints and exported models (hundreds of MB)
+Lab1/checkpoints/
+Lab1/models/
+
+__pycache__/
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/

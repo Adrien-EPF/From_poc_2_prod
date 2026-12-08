@@ -31,11 +31,13 @@ Consigne du TP : livrer au moins un modèle de machine learning et un modèle de
 | Modèle | F1 micro | F1 macro | Precision@3 | Recall@3 |
 |---|---|---|---|---|
 | Baseline fréquence | 0.158 | 0.013 | 0.118 | 0.272 |
-| TF-IDF + LogReg | 0.546 | 0.503 | 0.304 | 0.663 |
+| TF-IDF + LogReg | 0.546 | **0.503** | 0.304 | 0.663 |
 | TF-IDF + LinearSVC | 0.532 | 0.486 | 0.303 | 0.663 |
-| **DistilBERT fine-tuné** | **0.572** | **0.503** | **0.337** | **0.726** |
+| **DistilBERT fine-tuné** | **0.572** | 0.491 | **0.329** | **0.711** |
 
-Les deux familles de modèles battent nettement la baseline. DistilBERT obtient les meilleurs scores, mais son avance sur la régression logistique reste faible, alors que celle-ci est bien plus légère.
+Les deux familles de modèles battent nettement la baseline. DistilBERT obtient les meilleurs scores en F1 micro et en top 3, mais son avance sur la régression logistique reste faible, alors que celle-ci est bien plus légère. La régression logistique reste devant en F1 macro.
+
+Ces scores viennent de la dernière exécution du notebook, faite sur CPU pendant le TP2. La première exécution, sur GPU, donnait le même F1 micro pour DistilBERT et un F1 macro de 0.503.
 
 ### Limites
 
@@ -58,3 +60,86 @@ jupyter notebook Lab1/POC.ipynb
 - Versionner le code et les données, et ajouter des tests unitaires.
 - Exposer le modèle dans un micro-service (`POST /suggest-tags`).
 - Suivre les métriques et ré-entraîner le modèle périodiquement.
+
+## TP2 : checkpoints du modèle DL et API de prédiction
+
+Le TP2 part du POC du Lab 1. Il ajoute des checkpoints à l'entraînement de DistilBERT et une API qui sert le modèle, avec un endpoint pour une question et un endpoint pour un lot.
+
+Avant ce TP, nous avons installé et lancé le dépôt d'un autre étudiant pour mesurer l'effort nécessaire à faire tourner le code de quelqu'un d'autre. Ce clone (`Test_intsallation/`) n'est pas versionné.
+
+### Fichiers ajoutés
+
+| Fichier | Rôle |
+|---|---|
+| [`Lab1/tag_model.py`](Lab1/tag_model.py) | Modèle DistilBERT, entraînement avec checkpoints, export et chargement pour l'inférence. Il est partagé par le notebook et l'API. |
+| [`Lab1/api.py`](Lab1/api.py) | API FastAPI : `GET /health`, `POST /predict`, `POST /predict/batch` |
+| [`Lab1/test_api.py`](Lab1/test_api.py) | Tests de l'API avec un faux modèle, qui tournent sans GPU ni poids |
+| [`Lab1/requirements.txt`](Lab1/requirements.txt) | Dépendances |
+
+### Checkpoints
+
+La cellule DistilBERT du notebook appelle `tag_model.train`, qui écrit dans `Lab1/checkpoints/distilbert/` après chaque époque :
+
+- **`last.pt`** : poids, état de l'optimiseur et du scheduler, état du générateur aléatoire, numéro d'époque et historique des scores.
+- **`best.pt`** : poids de l'époque qui a le meilleur F1 micro en validation. Il n'est réécrit que si ce score progresse.
+
+Si l'entraînement s'arrête (déconnexion Colab, machine coupée), relancer la cellule reprend à l'époque suivante au lieu de tout recommencer. Le notebook affiche alors `reprise depuis ... : époque N/6`. Pour repartir de zéro, il faut supprimer le dossier ou passer `resume=False`. Chaque fichier est écrit sous un nom temporaire puis renommé : une coupure pendant l'écriture n'abîme donc pas le checkpoint précédent.
+
+À la fin de l'entraînement, le modèle recharge `best.pt`. La cellule suivante exporte ensuite `Lab1/models/distilbert_tags/`, un dossier autonome qui contient les poids, la config, le tokenizer, la liste des 50 tags et le seuil de décision. C'est ce dossier que l'API charge.
+
+Les dossiers `checkpoints/` et `models/` pèsent plusieurs centaines de Mo et ne sont pas versionnés.
+
+### API
+
+```bash
+cd Lab1
+pip install -r requirements.txt
+# exécuter d'abord le notebook pour produire models/distilbert_tags/
+uvicorn api:app --port 8000
+```
+
+La documentation interactive est sur http://localhost:8000/docs. Pour charger un modèle situé ailleurs, définir la variable d'environnement `MODEL_DIR`.
+
+**Une question** : `POST /predict`
+
+```bash
+curl -X POST localhost:8000/predict -H "Content-Type: application/json" \
+     -d '{"title": "How to parse JSON in Python?"}'
+```
+
+```json
+{"title": "How to parse JSON in Python?",
+ "tags": ["python"],
+ "top": [{"tag": "python", "score": 0.9926},
+         {"tag": "javascript", "score": 0.0929},
+         {"tag": "java", "score": 0.0897}]}
+```
+
+**Un lot** : `POST /predict/batch`, de 1 à 256 titres. Les prédictions sont renvoyées dans l'ordre des titres.
+
+```bash
+curl -X POST localhost:8000/predict/batch -H "Content-Type: application/json" \
+     -d '{"titles": ["LINQ group by in C#", "How to center a div with CSS?"]}'
+```
+
+```json
+{"predictions": [
+  {"title": "LINQ group by in C#",
+   "tags": ["c#", "linq"],
+   "top": [{"tag": "c#", "score": 0.9786}, {"tag": "linq", "score": 0.8652}, {"tag": ".net", "score": 0.4685}]},
+  {"title": "How to center a div with CSS?",
+   "tags": ["css", "html"],
+   "top": [{"tag": "css", "score": 0.9657}, {"tag": "html", "score": 0.6245}, {"tag": "javascript", "score": 0.3391}]}
+]}
+```
+
+- `tags` contient les tags dont le score dépasse le seuil choisi en validation. La liste peut être vide.
+- `top` contient les 3 tags les plus probables avec leur score.
+- Un titre vide ou un lot vide, ou de plus de 256 titres, renvoie une erreur `422`.
+
+### Tests
+
+```bash
+cd Lab1
+pytest test_api.py
+```
