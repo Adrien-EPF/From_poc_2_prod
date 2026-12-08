@@ -1,0 +1,7 @@
+Instruction TP1
+
+You should deliver at least:
+
+- one machine learning model
+
+- one deep learning model (potentially BERT with fine-tuning)
