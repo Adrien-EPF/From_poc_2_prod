@@ -1,0 +1,7 @@
+# The images only need the Python files and requirements: the model comes from the HF Hub
+*
+!api.py
+!tag_model.py
+!streamlit_app.py
+!requirements-api.txt
+!requirements-app.txt

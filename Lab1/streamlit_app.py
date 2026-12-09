@@ -13,8 +13,11 @@ import requests
 import streamlit as st
 
 API_URL = os.environ.get('API_URL', 'http://127.0.0.1:8000').rstrip('/')
-MAX_BATCH = 256  # same limit as the API: bigger lots are sent in several calls
-TIMEOUT = 60
+# Lots are sent in chunks of CHUNK titles (the API accepts up to 256). On a free Render
+# instance, 32 titles take about 30 s: small chunks stay under the timeout and let the
+# page show progress.
+CHUNK = 32
+TIMEOUT = 120
 
 EXAMPLES = ['How to parse JSON in Python?', 'LINQ group by in C#', 'How to center a div with CSS?']
 
@@ -46,10 +49,11 @@ def predict_one(title):
     return _post('/predict', {'title': title})
 
 
-def predict_many(titles):
+def predict_many(titles, on_progress=lambda done, total: None):
     preds = []
-    for i in range(0, len(titles), MAX_BATCH):
-        preds += _post('/predict/batch', {'titles': titles[i:i + MAX_BATCH]})['predictions']
+    for i in range(0, len(titles), CHUNK):
+        preds += _post('/predict/batch', {'titles': titles[i:i + CHUNK]})['predictions']
+        on_progress(len(preds), len(titles))
     return preds
 
 
@@ -80,7 +84,9 @@ with st.sidebar:
     if api_ok():
         st.success('En ligne')
     else:
-        st.error('Hors ligne : lancer `uvicorn api:app --port 8000` depuis Lab1/.')
+        st.error('Hors ligne. En local : lancer `uvicorn api:app --port 8000` depuis Lab1/. '
+                 'Sur Render (plan gratuit), l\'API s\'endort après 15 min sans requête : '
+                 'son réveil prend environ une minute, recharger ensuite la page.')
     st.caption('Modèle : DistilBERT fine-tuné sur les 50 tags les plus fréquents. '
                'Seuls les titres sont utilisés.')
 
@@ -121,8 +127,10 @@ with batch_tab:
             st.warning('Aucun titre à traiter.')
         else:
             try:
-                with st.spinner('Prédiction de %d titre(s)…' % len(titles)):
-                    preds = predict_many(titles)
+                bar = st.progress(0.0, text='Prédiction de %d titre(s)…' % len(titles))
+                preds = predict_many(titles, lambda done, total: bar.progress(
+                    done / total, text='%d / %d titres traités' % (done, total)))
+                bar.empty()
             except ApiError as e:
                 st.error(str(e))
             else:

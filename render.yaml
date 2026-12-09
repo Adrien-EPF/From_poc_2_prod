@@ -1,0 +1,30 @@
+# Render Blueprint: two Docker web services on the free plan.
+# Render dashboard > New > Blueprint > this repository.
+services:
+  - type: web
+    name: so-tags-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Lab1/Dockerfile.api
+    dockerContext: ./Lab1
+    healthCheckPath: /health
+    envVars:
+      # Hugging Face model repo, downloaded at build time (passed to Docker as a build arg)
+      - key: HF_REPO
+        sync: false
+    buildFilter:
+      paths: [Lab1/api.py, Lab1/tag_model.py, Lab1/requirements-api.txt, Lab1/Dockerfile.api]
+
+  - type: web
+    name: so-tags-app
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Lab1/Dockerfile.app
+    dockerContext: ./Lab1
+    envVars:
+      # public URL of the API service, e.g. https://so-tags-api.onrender.com
+      # (free instances cannot use Render's private network)
+      - key: API_URL
+        sync: false
+    buildFilter:
+      paths: [Lab1/streamlit_app.py, Lab1/requirements-app.txt, Lab1/Dockerfile.app]

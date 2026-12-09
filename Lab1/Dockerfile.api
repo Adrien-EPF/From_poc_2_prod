@@ -1,0 +1,24 @@
+# Tag suggestion API (FastAPI + DistilBERT), built from Lab1/.
+# The model is not in Git: it is downloaded from the Hugging Face Hub at build time.
+#   docker build -f Dockerfile.api --build-arg HF_REPO=<user>/<repo> -t tags-api .
+#   docker run -p 8000:8000 tags-api
+FROM python:3.12-slim
+
+# 1 thread: a free Render instance has a fraction of a CPU, and fewer threads use less memory
+ENV PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MALLOC_ARENA_MAX=2 \
+    HF_HUB_DISABLE_TELEMETRY=1
+WORKDIR /app
+
+COPY requirements-api.txt .
+# CPU-only torch wheel: the default one ships CUDA and weighs several GB
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-api.txt
+
+ARG HF_REPO
+RUN test -n "$HF_REPO" || (echo "build arg HF_REPO is required (Hugging Face model repo)" && exit 1) \
+ && hf download "$HF_REPO" --local-dir models/distilbert_tags \
+ && rm -rf models/distilbert_tags/.cache
+
+COPY tag_model.py api.py ./
+
+# Render sets PORT; 8000 locally
+CMD ["sh", "-c", "exec uvicorn api:app --host 0.0.0.0 --port ${PORT:-8000}"]

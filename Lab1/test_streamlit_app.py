@@ -27,7 +27,7 @@ def fake_pred(title):
 
 def fake_post(url, json, timeout):
     if url.endswith('/predict/batch'):
-        assert 1 <= len(json['titles']) <= streamlit_app.MAX_BATCH
+        assert 1 <= len(json['titles']) <= streamlit_app.CHUNK
         return FakeResponse(200, {'predictions': [fake_pred(t) for t in json['titles']]})
     return FakeResponse(200, fake_pred(json['title']))
 
@@ -100,10 +100,10 @@ def test_batch_empty(api_up):
 
 
 def test_large_batch_is_split(api_up):
-    titles = ['t%d' % i for i in range(streamlit_app.MAX_BATCH + 10)]
+    titles = ['t%d' % i for i in range(2 * streamlit_app.CHUNK + 10)]
     with mock.patch.object(streamlit_app.requests, 'post', side_effect=fake_post) as post:
         preds = streamlit_app.predict_many(titles)
-    assert post.call_count == 2
+    assert post.call_count == 3
     assert [p['title'] for p in preds] == titles
 
 

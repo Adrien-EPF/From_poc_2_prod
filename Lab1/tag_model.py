@@ -35,12 +35,12 @@ def encode(tok, titles, max_len=MAX_LEN):
 
 
 def predict(model, I, A, dev, bs=128):
-    """Probabilities (n_posts, n_tags)."""
+    """Probabilities (n_posts, n_tags), as float32 whatever the model dtype."""
     model.eval()
     out = []
     with torch.no_grad():
         for i in range(0, len(I), bs):
-            out.append(torch.sigmoid(model(I[i:i + bs].to(dev), A[i:i + bs].to(dev))).cpu().numpy())
+            out.append(torch.sigmoid(model(I[i:i + bs].to(dev), A[i:i + bs].to(dev))).float().cpu().numpy())
     return np.vstack(out)
 
 
@@ -106,10 +106,17 @@ def train(model, Itr, Atr, Ytr, Iva, Ava, val_score, ckpt_dir, dev,
     return history
 
 
-def export(model, tok, tags, threshold, out_dir):
-    """Write a self-contained model directory, loadable offline by TagPredictor."""
+def export(model, tok, tags, threshold, out_dir, dtype=torch.bfloat16):
+    """Write a self-contained model directory, loadable offline by TagPredictor.
+
+    Weights are stored in bfloat16 by default: half the size and memory of float32,
+    with the same test scores (F1 micro 0.574 vs 0.572). That lets the API fit in
+    the 512 MB of a free Render instance. int8 quantization was tried and dropped:
+    F1 macro fell from 0.49 to 0.40.
+    """
     os.makedirs(out_dir, exist_ok=True)
-    torch.save(model.state_dict(), os.path.join(out_dir, 'weights.pt'))
+    torch.save({k: v.to(dtype) if v.is_floating_point() else v for k, v in model.state_dict().items()},
+               os.path.join(out_dir, 'weights.pt'))
     model.b.config.save_pretrained(out_dir)
     tok.save_pretrained(out_dir)
     with open(os.path.join(out_dir, 'metadata.json'), 'w', encoding='utf-8') as f:
@@ -125,15 +132,24 @@ class TagPredictor:
         self.tags, self.threshold, self.max_len = meta['tags'], meta['threshold'], meta['max_length']
         self.dev = device
         self.tok = AutoTokenizer.from_pretrained(model_dir)
-        self.model = TagModel(len(self.tags), config=AutoConfig.from_pretrained(model_dir))
+        # built on the meta device (no memory), then the saved tensors are used as is:
+        # no float32 copy at startup, and the model keeps the dtype of the saved weights
+        with torch.device('meta'):
+            self.model = TagModel(len(self.tags), config=AutoConfig.from_pretrained(model_dir))
         self.model.load_state_dict(torch.load(os.path.join(model_dir, 'weights.pt'),
-                                              map_location='cpu', weights_only=True))
+                                              map_location='cpu', weights_only=True), assign=True)
+        # position_ids is not in the state dict (non-persistent buffer): rebuild it
+        emb = self.model.b.embeddings
+        emb.register_buffer('position_ids', torch.arange(emb.position_ids.shape[1]).expand((1, -1)),
+                            persistent=False)
+        left = [n for n, t in [*self.model.named_parameters(), *self.model.named_buffers()] if t.is_meta]
+        assert not left, 'not loaded from weights.pt: %s' % left
         self.model.to(device).eval()
 
     def predict(self, titles, top_k=3):
         """One dict per title: tags above the threshold, and the top_k tags with their scores."""
         I, A = encode(self.tok, titles, self.max_len)
-        S = predict(self.model, I, A, self.dev)
+        S = predict(self.model, I, A, self.dev, bs=32)  # small chunks bound the memory peak
         out = []
         for s in S:
             order = np.argsort(-s)
