@@ -143,3 +143,26 @@ curl -X POST localhost:8000/predict/batch -H "Content-Type: application/json" \
 cd Lab1
 pytest test_api.py
 ```
+
+## Interface Streamlit
+
+[`Lab1/streamlit_app.py`](Lab1/streamlit_app.py) est une page web pour utiliser le modèle sans passer par `curl`. Elle ne charge pas le modèle : elle appelle l'API en HTTP, ce qui garde l'interface séparée du service de prédiction.
+
+```bash
+cd Lab1
+uvicorn api:app --port 8000          # terminal 1 : l'API
+streamlit run streamlit_app.py       # terminal 2 : la page, sur http://localhost:8501
+```
+
+- **Une question** : un titre donne les tags retenus et le top 3, avec une barre par score.
+- **Lot de titres** : un titre par ligne, ou un fichier CSV avec une colonne `title` (sinon la première colonne est utilisée). Les résultats s'affichent dans un tableau qu'on peut télécharger en CSV. Un lot de plus de 256 titres est découpé en plusieurs appels à l'API.
+- **Barre latérale** : l'état de l'API, vérifié avec `GET /health`.
+
+Par défaut, la page appelle `http://127.0.0.1:8000`. Pour une autre adresse, définir la variable d'environnement `API_URL`. On évite `localhost` : sous Windows, ce nom est d'abord résolu en IPv6 alors qu'uvicorn n'écoute qu'en IPv4, et chaque appel prend alors 2 secondes de plus.
+
+Les tests de la page ([`Lab1/test_streamlit_app.py`](Lab1/test_streamlit_app.py)) utilisent `streamlit.testing.AppTest` avec une fausse API. Ils tournent sans serveur et sans modèle :
+
+```bash
+cd Lab1
+pytest test_streamlit_app.py
+```
