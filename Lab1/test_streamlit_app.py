@@ -159,6 +159,12 @@ def test_batch_empty(api_up):
     assert 'Aucun titre' in at.warning[0].value
 
 
+def test_match_result():
+    assert 'Victoire' in ink.match_result(2, 2) and 'lost' not in ink.match_result(2, 2)
+    assert 'Match serré' in ink.match_result(1, 3) and '33 %' in ink.match_result(1, 3)
+    assert 'Défaite' in ink.match_result(0, 1) and 'won' not in ink.match_result(0, 1)
+
+
 def test_titles_are_escaped():
     assert '<script>' not in ink.highlighted(['<script>'], [0.5], '#EAFF3D')
 

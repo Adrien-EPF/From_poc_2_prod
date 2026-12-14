@@ -5,6 +5,7 @@ Everything is drawn here (CSS and SVG). No logo, character or font from the game
 import html
 import math
 import random
+from urllib.parse import quote
 
 BG, PANEL, TEXT, MUTED = '#15131F', '#221F30', '#F4F2FA', '#B9B4CC'
 
@@ -40,54 +41,124 @@ def splat(color, seed, size=200, style=''):
             '<path d="%sZ"/>%s</svg>') % (size, size, color, style, d, drops)
 
 
-def css(a, b):
+def _uri(svg):
+    svg = svg.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ', 1)
+    return "url('data:image/svg+xml,%s')" % quote(svg)
+
+
+def drips(color, seed, width=700, style=''):
+    """Ink running down from a straight top edge."""
+    rnd = random.Random(seed)
+    x, d = 0, 'M0 0H%d' % width
+    cols = []
+    while x < width:
+        w = rnd.uniform(20, 44)
+        cols.append((x, min(x + w, width), rnd.choice((10, 14, 20, 34, 52))))
+        x += w
+    d += 'V8'
+    for x0, x1, h in reversed(cols):
+        m, q = (x0 + x1) / 2, (x1 - x0) / 4
+        d += 'Q%.0f 8 %.0f %d' % (x1 - q / 2, m + q, h) + 'Q%.0f %d %.0f %d' % (m, h + 12, m - q, h) \
+            + 'Q%.0f 8 %.0f 8' % (x0 + q / 2, x0)
+    return ('<svg class="drips" aria-hidden="true" viewBox="0 0 %d 66" preserveAspectRatio="none" fill="%s" '
+            'style="%s"><path d="%sZ"/></svg>') % (width, color, style, d)
+
+
+def css(a, b, seed=0):
+    walls = ', '.join((
+        _uri(splat(a, seed + 11, 420)) + ' left -190px bottom -120px / 420px no-repeat',
+        _uri(splat(b, seed + 12, 360)) + ' right -150px top 90px / 360px no-repeat',
+        _uri(splat(b, seed + 13, 150)) + ' left 70px bottom 250px / 150px no-repeat',
+        _uri(splat(a, seed + 14, 190)) + ' right 60px bottom 30px / 190px no-repeat'))
+    dots = 'radial-gradient(%s 1.6px, transparent 1.8px) 0 0 / 16px 16px' % PANEL
     return '''<style>
+[data-testid="stMain"] { background: ''' + dots + '''; }
+/* splats on the walls: only where there is room beside the text */
+@media (min-width: 1280px) { [data-testid="stMain"] { background: ''' + walls + ', ' + dots + '''; } }
+''' + '''
 :root { --a: %s; --b: %s; --bg: %s; --panel: %s; --text: %s; --muted: %s; }
 [data-testid="stHeader"] { background: transparent; }
-.ink-hero { position: relative; overflow: hidden; border-radius: 22px; background: var(--panel);
-  padding: 2rem 1.6rem 1.8rem; margin-bottom: .6rem; }
+.ink-hero { position: relative; overflow: hidden; border-radius: 26px 34px 22px 38px; background: var(--panel);
+  padding: 4.6rem 1.6rem 2rem; margin-bottom: .8rem; border: 4px solid var(--text); }
 .ink-hero svg { position: absolute; }
+.ink-hero .drips { left: 0; top: 0; width: 100%%; height: 66px; transform-origin: top;
+  animation: drip 1.1s cubic-bezier(.3, 1.3, .6, 1); }
 .ink-hero h1 { position: relative; margin: 0; padding: 0; font-weight: 900; font-style: italic;
-  font-size: clamp(2rem, 7vw, 3.2rem); line-height: 1; letter-spacing: -.02em; max-width: 72%%;
-  color: var(--text); }
-.ink-hero p { position: relative; margin: .7rem 0 0; max-width: 62%%; color: var(--text); }
-.ink-h { font-weight: 900; font-style: italic; font-size: 1.35rem; margin: 1rem 0 .5rem; }
-.stickers { display: flex; flex-wrap: wrap; gap: .7rem; margin: .3rem 0 1rem; }
-.sticker { background: var(--a); color: var(--bg); font-weight: 800; font-size: 1.1rem;
-  padding: .3rem .8rem; border-radius: 12px 16px 10px 18px; border: 3px solid var(--text);
-  transform: rotate(-2deg); overflow-wrap: anywhere; }
-.sticker:nth-child(even) { transform: rotate(1.5deg); }
-.sticker.true { background: var(--b); }
+  font-size: clamp(2.1rem, 7.5vw, 3.7rem); line-height: .95; letter-spacing: -.03em; max-width: 90%%;
+  color: var(--text); text-shadow: 3px 3px 0 var(--bg), 6px 6px 0 var(--b); transform: rotate(-3deg);
+  transform-origin: left; }
+.ink-hero p { position: relative; margin: 1.2rem 0 0; max-width: 60%%; color: var(--text); font-weight: 600; }
+.ink-h { display: inline-block; background: var(--text); color: var(--bg); font-weight: 900; font-style: italic;
+  font-size: 1.25rem; line-height: 1.2; padding: .3rem 1.4rem .35rem .9rem; margin: 1.2rem 0 .7rem;
+  transform: rotate(-1.5deg); clip-path: polygon(0 8%%, 97%% 0, 100%% 30%%, 96%% 52%%, 99%% 78%%, 95%% 100%%, 2%% 94%%, 4%% 55%%); }
+.stickers { display: flex; flex-wrap: wrap; gap: .8rem; margin: .4rem 0 1.1rem; }
+.sticker { background: radial-gradient(circle at 22%% 18%%, #ffffff8c 0 5px, transparent 6px), var(--a); color: var(--bg);
+  font-weight: 900; font-size: 1.2rem; padding: .35rem 1rem; border-radius: 14px 20px 12px 22px;
+  border: 4px solid var(--text); box-shadow: 0 5px 0 #0009; transform: rotate(-3deg); overflow-wrap: anywhere;
+  animation: pop .35s cubic-bezier(.3, 1.8, .5, 1) backwards; }
+.sticker:nth-child(even) { transform: rotate(2deg); animation-delay: .08s; }
+.sticker:nth-child(3n) { transform: rotate(-1deg); animation-delay: .16s; }
+.sticker.true { background-color: var(--b); }
 .gauge { display: grid; grid-template-columns: minmax(6rem, 10rem) 1fr 3.6rem; gap: .8rem;
-  align-items: center; margin: .45rem 0; }
-.gauge .name { overflow-wrap: anywhere; font-weight: 600; }
-.gauge .val { text-align: right; font-variant-numeric: tabular-nums; }
-.gauge .tank { background: var(--panel); border-radius: 4px; height: 16px; overflow: hidden; }
-.gauge .fill { background: var(--a); height: 100%%; border-radius: 0 4px 4px 0;
-  animation: fill .6s ease-out; transform-origin: left; }
+  align-items: center; margin: .5rem 0; }
+.gauge .name { overflow-wrap: anywhere; font-weight: 700; }
+.gauge .val { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.gauge .tank, .turf { background: var(--panel); border: 2px solid var(--text); border-radius: 10px; overflow: hidden; }
+.gauge .tank { height: 22px; }
+.gauge .fill { background: linear-gradient(#ffffff59 0 4px, transparent 5px), var(--a); height: 100%%;
+  border-radius: 0 9px 9px 0; animation: fill .7s cubic-bezier(.2, 1.2, .5, 1); transform-origin: left; }
+.result { margin: .4rem 0 1rem; }
+.result .call { display: inline-block; font-weight: 900; font-style: italic; font-size: 2.6rem; line-height: 1.1;
+  letter-spacing: -.03em; text-shadow: 3px 3px 0 var(--bg), 5px 5px 0 var(--ink); transform: rotate(-2deg);
+  animation: pop .45s cubic-bezier(.3, 1.8, .5, 1) backwards; }
+.turf { display: flex; height: 40px; margin: .7rem 0 .4rem; }
+.turf div { display: flex; align-items: center; padding: 0 .8rem; color: var(--bg); font-weight: 900; white-space: nowrap;
+  animation: fill .8s ease-out; }
+.turf .won { background: var(--a); transform-origin: left; }
+.turf .lost { background: var(--b); justify-content: flex-end; margin-left: auto; transform-origin: right; }
 @keyframes fill { from { transform: scaleX(0); } }
+@keyframes pop { from { scale: 0; } }
+@keyframes drip { from { transform: scaleY(0); } }
 .why { margin: .2rem 0 1rem; line-height: 2.1; }
 .why span { padding: .2rem .4rem; border-radius: 8px; }
-div.stButton > button, div.stDownloadButton > button { border-radius: 14px 18px 12px 20px; font-weight: 700; }
+button[role="tab"], [data-testid="stTab"] { font-weight: 800; }
+[data-testid="stSidebar"] { border-right: 4px solid var(--a); }
+div.stButton > button, div.stDownloadButton > button { border-radius: 14px 20px 12px 22px; font-weight: 800;
+  border-width: 2px; transition: transform .15s cubic-bezier(.3, 1.8, .5, 1); }
+div.stButton > button:hover, div.stDownloadButton > button:hover { border-color: var(--a); color: var(--text); transform: rotate(-1.5deg) scale(1.04); }
+div.stButton > button:active { transform: scale(.95); }
 div.stButton > button[kind="primary"] { background: var(--a); color: var(--bg); border-color: var(--a); }
 div.stButton > button[kind="primary"]:hover { background: var(--b); border-color: var(--b); color: var(--bg); }
 div.stButton > button[kind="primary"]:disabled { background: var(--panel); border-color: var(--panel); color: var(--muted); }
 @media (max-width: 640px) {
-  .ink-hero svg:nth-of-type(n+2) { display: none; }
-  .ink-hero svg { transform: scale(.6); transform-origin: top right; }
-  .ink-hero h1, .ink-hero p { max-width: 74%%; }
+  .ink-hero .splash { display: none; }
+  .ink-hero h1, .ink-hero p { max-width: 100%%; }
   .gauge { grid-template-columns: 6rem 1fr 3.2rem; gap: .5rem; }
 }
-@media (prefers-reduced-motion: reduce) { .gauge .fill { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .ink-hero .drips, .sticker, .gauge .fill, .result .call, .turf div { animation: none; }
+  div.stButton > button, div.stDownloadButton > button { transition: none; } }
 </style>''' % (a, b, BG, PANEL, TEXT, MUTED)
 
 
 def hero(a, b, title, subtitle, seed=0):
-    return ('<div class="ink-hero">%s%s%s<h1>%s</h1><p>%s</p></div>' % (
-        splat(a, seed + 1, 250, 'right:-50px;top:-55px'),
-        splat(b, seed + 2, 170, 'right:95px;bottom:-85px'),
-        splat(a, seed + 3, 60, 'right:215px;top:14px'),
-        html.escape(title), html.escape(subtitle)))
+    return ('<div class="ink-hero"><span class="splash">%s%s</span>%s<h1>%s</h1><p>%s</p></div>' % (
+        splat(b, seed + 2, 230, 'right:-40px;bottom:-70px'),
+        splat(a, seed + 3, 90, 'right:165px;bottom:14px'),
+        drips(a, seed + 5), html.escape(title), html.escape(subtitle)))
+
+
+def match_result(found, total):
+    """End-of-match screen: the share of the true tags that the model suggested."""
+    call, ink = (('Victoire !', 'a') if found == total else ('Défaite...', 'b') if not found else ('Match serré', 'a'))
+    won = 100 * found / total
+    bar = ''
+    if found:
+        bar += '<div class="won" style="width:%.1f%%">%.0f %%</div>' % (won, won)
+    if found < total:
+        bar += '<div class="lost" style="width:%.1f%%">%.0f %%</div>' % (100 - won, 100 - won)
+    return ('<div class="result"><div class="call" style="--ink:var(--%s)">%s</div><div class="turf">%s</div>'
+            '%d vrai%s tag%s sur %d trouvé%s par le modèle</div>') % (
+        ink, call, bar, found, 's' if found > 1 else '', 's' if found > 1 else '', total, 's' if found > 1 else '')
 
 
 def heading(text):

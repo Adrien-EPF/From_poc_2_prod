@@ -121,7 +121,7 @@ def reopen(entry):
     state.source, state.result = entry['source'], entry
 
 
-show(ink.css(ink_a, ink_b))
+show(ink.css(ink_a, ink_b, seed=10 * state.team))
 info = api_info()
 uses_body = bool(info and info['uses_body'])
 
@@ -180,6 +180,8 @@ with one_tab:
         else:
             st.info(NO_TAG)
         if res['source']:
+            truth = res['source']['tags']
+            show(ink.match_result(len(set(truth) & {t for t, _ in kept}), len(truth)))
             show(ink.heading('Vrais tags'))
             show(ink.stickers(res['source']['tags'], true=True))
             st.caption('[Question d\'origine sur Stack Overflow](https://stackoverflow.com/q/%d), '
