@@ -32,16 +32,25 @@ class TagModel(nn.Module):
 
 def encode(tok, titles, max_len=MAX_LEN, bodies=None):
     """Token ids and attention mask, padded to max_len. With bodies: [CLS] title [SEP] body [SEP],
-    the longest of the two being cut first."""
-    pair = [list(titles)] if bodies is None else [list(titles), list(bodies)]
-    e = tok(*pair, padding='max_length', truncation=True, max_length=max_len, return_tensors='pt')
-    return e['input_ids'], e['attention_mask']
+    the longest of the two being cut first.
+
+    Tokenized in chunks and stored in small integers: 200k posts at once need more than the
+    12 GB of RAM of a free Colab."""
+    titles, bodies = list(titles), None if bodies is None else list(bodies)
+    I = torch.empty((len(titles), max_len), dtype=torch.int32)
+    A = torch.empty((len(titles), max_len), dtype=torch.int8)
+    for k in range(0, len(titles), 2000):
+        pair = [titles[k:k + 2000]] if bodies is None else [titles[k:k + 2000], bodies[k:k + 2000]]
+        e = tok(*pair, padding='max_length', truncation=True, max_length=max_len, return_tensors='pt')
+        I[k:k + 2000], A[k:k + 2000] = e['input_ids'], e['attention_mask']
+    return I, A
 
 
 def _trim(i, a):
-    """Drop the columns that are padding for the whole batch (padding is on the right)."""
+    """Drop the columns that are padding for the whole batch (padding is on the right).
+    Returns the int64 tensors that the model expects."""
     n = max(int(a.sum(1).max()), 1)
-    return i[:, :n], a[:, :n]
+    return i[:, :n].long(), a[:, :n].long()
 
 
 def predict(model, I, A, dev, bs=128):
