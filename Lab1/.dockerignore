@@ -3,5 +3,8 @@
 !api.py
 !tag_model.py
 !streamlit_app.py
+!ink.py
+!question_library.json
+!.streamlit
 !requirements-api.txt
 !requirements-app.txt

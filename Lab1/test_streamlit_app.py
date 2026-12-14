@@ -5,6 +5,7 @@ import pytest
 import requests
 from streamlit.testing.v1 import AppTest
 
+import ink
 import streamlit_app
 
 APP = 'streamlit_app.py'
@@ -18,23 +19,31 @@ class FakeResponse:
         return self._body
 
 
+INFO = {'threshold': 0.4, 'uses_body': True, 'tags': ['python', 'json', 'java']}
+
+
 def fake_pred(title):
-    tags = ['python'] if 'python' in title.lower() else []
-    return {'title': title, 'tags': tags,
-            'top': [{'tag': 'python', 'score': 0.9}, {'tag': 'json', 'score': 0.4},
-                    {'tag': 'java', 'score': 0.1}]}
+    py = 0.9 if 'python' in title.lower() else 0.05
+    return {'title': title, 'tags': ['python'] if py > 0.4 else [],
+            'top': [{'tag': 'python', 'score': py}, {'tag': 'json', 'score': 0.3},
+                    {'tag': 'java', 'score': 0.02}]}
 
 
 def fake_post(url, json, timeout):
     if url.endswith('/predict/batch'):
         assert 1 <= len(json['titles']) <= streamlit_app.CHUNK
         return FakeResponse(200, {'predictions': [fake_pred(t) for t in json['titles']]})
+    if url.endswith('/explain'):
+        words = json['title'].split()
+        return FakeResponse(200, {'words': words, 'tags': [
+            {'tag': t, 'score': 0.9, 'weights': [0.8 if w.lower() == t else 0.0 for w in words]}
+            for t in json['tags']]})
     return FakeResponse(200, fake_pred(json['title']))
 
 
 @pytest.fixture
 def api_up():
-    with mock.patch('requests.get', return_value=FakeResponse(200, {'status': 'ok'})), \
+    with mock.patch('requests.get', return_value=FakeResponse(200, INFO)), \
          mock.patch('requests.post', side_effect=fake_post) as post:
         yield post
 
@@ -52,51 +61,106 @@ def run():
     return at
 
 
+def ask(at, title):
+    at.text_input(key='title').input(title).run()
+    at.button(key='suggest').click().run()
+    assert not at.exception
+    return at
+
+
+def page_html(at):
+    return '\n'.join(m.value for m in at.main.markdown)
+
+
 def test_status_online(api_up):
     at = run()
-    assert at.sidebar.success[0].value == 'En ligne'
+    assert not at.exception
+    assert at.sidebar.success[0].value == 'API en ligne'
+    assert at.slider[0].value == 40  # starts at the model threshold
 
 
 def test_status_offline(api_down):
     at = run()
-    assert 'Hors ligne' in at.sidebar.error[0].value
+    assert not at.exception
+    assert 'hors ligne' in at.sidebar.error[0].value
 
 
-def test_single_question(api_up):
-    at = run()
-    at.text_input[0].input('Parse JSON in Python').run()
-    at.button[0].click().run()
-    assert any(m.value == '`python`' for m in at.main.markdown)
-    assert len(at.get('progress')) == 3
+def test_tags_below_the_threshold_are_hidden(api_up):
+    at = ask(run(), 'Parse JSON in Python')
+    assert '>python</span>' in page_html(at)
+    assert '>json</span>' not in page_html(at)
+    calls = api_up.call_count
+    at.slider[0].set_value(30).run()  # json scores exactly 30 %
+    assert '>json</span>' in page_html(at)
+    at.slider[0].set_value(95).run()
+    assert 'class="sticker"' not in page_html(at)
+    assert 'Aucun tag au-dessus de 95 %' in at.info[0].value
+    assert api_up.call_count == calls  # moving the slider never calls the model
 
 
 def test_single_question_without_tag(api_up):
-    at = run()
-    at.text_input[0].input('zzz').run()
-    at.button[0].click().run()
+    at = ask(run(), 'zzz')
     assert 'Aucun tag' in at.info[0].value
 
 
 def test_single_question_api_down(api_down):
-    at = run()
-    at.text_input[0].input('Parse JSON in Python').run()
-    at.button[0].click().run()
+    at = ask(run(), 'Parse JSON in Python')
     assert 'injoignable' in at.main.error[0].value
 
 
-def test_batch_keeps_order(api_up):
+def test_random_question_shows_true_tags(api_up):
     at = run()
-    at.text_area[0].input('Parse JSON in Python\n\n  LINQ group by  \n').run()
-    at.button[1].click().run()
+    at.button(key='random').click().run()
+    q = next(q for q in streamlit_app.load_library() if q['title'] == at.text_input(key='title').value)
+    assert 'sticker true' not in page_html(at)  # no spoiler before the prediction
+    at.button(key='suggest').click().run()
+    assert not at.exception
+    assert page_html(at).count('class="sticker true"') == len(q['tags'])
+    # once edited, it is no longer the library question
+    ask(at, q['title'] + ' edited')
+    assert 'class="sticker true"' not in page_html(at)
+
+
+def test_explain(api_up):
+    at = ask(run(), 'Parse JSON in Python')
+    at.button(key='explain').click().run()
+    assert not at.exception
+    assert '+80 points' in page_html(at)
+
+
+def test_history_reopens_a_question(api_up):
+    at = ask(run(), 'Parse JSON in Python')
+    at = ask(at, 'zzz')
+    assert [at.button(key='history_%d' % k).label for k in (0, 1)] == ['zzz', 'Parse JSON in Python']
+    calls = api_up.call_count
+    at.button(key='history_1').click().run()
+    assert not at.exception
+    assert at.text_input(key='title').value == 'Parse JSON in Python'
+    assert '>python</span>' in page_html(at)
+    assert api_up.call_count == calls
+
+
+def test_batch_keeps_order_and_shows_stats(api_up):
+    at = run()
+    at.text_area(key='titles').input('Parse JSON in Python\n\n  LINQ group by  \n').run()
+    at.button(key='suggest_batch').click().run()
+    assert not at.exception
     df = at.dataframe[0].value
     assert list(df['titre']) == ['Parse JSON in Python', 'LINQ group by']
     assert list(df['tags']) == ['python', '']
+    assert [m.value for m in at.metric] == ['2', '0,5', '1']
+    at.slider[0].set_value(30).run()
+    assert list(at.dataframe[0].value['tags']) == ['python, json', 'json']
 
 
 def test_batch_empty(api_up):
     at = run()
-    at.button[1].click().run()
+    at.button(key='suggest_batch').click().run()
     assert 'Aucun titre' in at.warning[0].value
+
+
+def test_titles_are_escaped():
+    assert '<script>' not in ink.highlighted(['<script>'], [0.5], '#EAFF3D')
 
 
 def test_large_batch_is_split(api_up):

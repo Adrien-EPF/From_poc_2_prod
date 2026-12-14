@@ -1,0 +1,8 @@
+# Neutral base and widgets. The two ink colors change at each session: see ink.py.
+[theme]
+base = "dark"
+primaryColor = "#F4F2FA"
+backgroundColor = "#15131F"
+secondaryBackgroundColor = "#221F30"
+textColor = "#F4F2FA"
+linkColor = "#C9C2FF"

@@ -9,7 +9,8 @@ WORKDIR /app
 COPY requirements-app.txt .
 RUN pip install --no-cache-dir -r requirements-app.txt
 
-COPY streamlit_app.py .
+COPY streamlit_app.py ink.py question_library.json ./
+COPY .streamlit .streamlit
 
 # Render sets PORT; 8501 locally
 CMD ["sh", "-c", "exec streamlit run streamlit_app.py --server.address 0.0.0.0 --server.port ${PORT:-8501} --server.headless true --browser.gatherUsageStats false"]

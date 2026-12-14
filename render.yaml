@@ -27,4 +27,4 @@ services:
       - key: API_URL
         sync: false
     buildFilter:
-      paths: [Lab1/streamlit_app.py, Lab1/requirements-app.txt, Lab1/Dockerfile.app]
+      paths: [Lab1/streamlit_app.py, Lab1/ink.py, Lab1/question_library.json, Lab1/.streamlit/**, Lab1/requirements-app.txt, Lab1/Dockerfile.app]
