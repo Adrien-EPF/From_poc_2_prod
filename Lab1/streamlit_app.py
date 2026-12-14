@@ -24,6 +24,7 @@ API_URL = os.environ.get('API_URL', 'http://127.0.0.1:8000').rstrip('/')
 # page show progress.
 CHUNK = 32
 TIMEOUT = 120
+EXPLAIN_TIMEOUT = 300  # one prediction per title word: over a minute on Render with a long title and a body
 MAX_HISTORY = 15
 LIBRARY = Path(__file__).parent / 'question_library.json'
 
@@ -34,9 +35,9 @@ class ApiError(Exception):
     pass
 
 
-def _post(path, payload):
+def _post(path, payload, timeout=TIMEOUT):
     try:
-        r = requests.post(API_URL + path, json=payload, timeout=TIMEOUT)
+        r = requests.post(API_URL + path, json=payload, timeout=timeout)
     except requests.RequestException as e:
         raise ApiError("L'API est injoignable à %s (%s)." % (API_URL, type(e).__name__))
     if r.status_code == 422:
@@ -60,7 +61,7 @@ def predict_one(title, body=''):
 
 
 def explain(title, body, tags):
-    return _post('/explain', {'title': title, 'body': body, 'tags': tags})
+    return _post('/explain', {'title': title, 'body': body, 'tags': tags}, timeout=EXPLAIN_TIMEOUT)
 
 
 def predict_many(titles, on_progress=lambda done, total: None):
@@ -189,7 +190,7 @@ with one_tab:
         if kept:
             if st.button('Expliquer ces tags', key='explain'):
                 try:
-                    with st.spinner('Le modèle relit le titre en retirant chaque mot…'):
+                    with st.spinner('Le modèle relit la question en retirant chaque mot du titre, jusqu\'à une minute ou plus…'):
                         res['why'] = explain(res['title'], res['body'], [t for t, _ in kept])
                 except ApiError as e:
                     st.error(str(e))

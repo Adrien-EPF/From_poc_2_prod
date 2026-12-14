@@ -2,6 +2,8 @@
 
 Travaux pratiques du cours *From POC to Prod* (5A).
 
+Le projet propose les tags d'une question Stack Overflow. Il va du notebook au service en ligne : POC (Lab 1), checkpoints et API (TP2), interface, déploiement, puis un **modèle v2** entraîné sur 200 000 questions, décrit juste après le Lab 1.
+
 ## Lab 1 : suggestion de tags Stack Overflow (POC)
 
 **Objectif** : à partir du titre d'une question Stack Overflow, proposer ses tags. C'est une classification **multi-label** sur les 50 tags les plus fréquents.
@@ -61,6 +63,64 @@ jupyter notebook Lab1/POC.ipynb
 - Exposer le modèle dans un micro-service (`POST /suggest-tags`).
 - Suivre les métriques et ré-entraîner le modèle périodiquement.
 
+## Modèle v2 : plus de données, 200 tags, corps de la question
+
+Le modèle du POC (v1) avait trois limites : peu de données (environ 2 700 titres d'entraînement, tous de début 2010), 50 tags, et le titre comme seule entrée. Le modèle v2 garde DistilBERT, pour tenir dans la même instance gratuite, et change les données.
+
+| | v1 | v2 |
+|---|---|---|
+| Questions d'entraînement | environ 2 700, début 2010 | 200 000, de 2008 à 2022 |
+| Tags retenus | 50 | 200 |
+| Entrée | titre | titre, et corps facultatif |
+| Longueur lue | 32 tokens | 128 tokens |
+
+### v1 contre v2
+
+La comparaison porte sur les 42 tags que les deux modèles connaissent. Aucun des deux jeux de test n'a servi à entraîner le modèle v2 : les posts du jeu de données v1 ont été retirés de ses données.
+
+| Jeu de test | Modèle | F1 micro | F1 macro | Precision@3 | Recall@3 |
+|---|---|---|---|---|---|
+| Test 2010 (563 posts) | v1 | 0.574 | 0.491 | 0.324 | 0.716 |
+| | **v2, titre seul** | **0.648** | **0.573** | **0.381** | **0.835** |
+| Test toutes années (7 425 posts) | v1 | 0.482 | 0.445 | 0.278 | 0.600 |
+| | v2, titre seul | 0.667 | 0.568 | 0.379 | 0.833 |
+| | **v2, titre et corps** | **0.766** | **0.654** | **0.424** | **0.929** |
+
+Le modèle v2 gagne même sur les questions de 2010, le terrain du modèle v1. Celui-ci perd 9 points de F1 micro sur les questions de toutes les années.
+
+### Modèle ML contre modèle DL, sur les 200 tags
+
+Les deux modèles sont entraînés sur les mêmes questions et évalués sur les 10 000 posts du test toutes années.
+
+| Modèle | Entrée | F1 micro | F1 macro | Precision@3 | Recall@3 |
+|---|---|---|---|---|---|
+| TF-IDF + régression logistique | titre | 0.581 | 0.506 | 0.399 | 0.676 |
+| | titre et corps | 0.663 | 0.526 | 0.473 | 0.806 |
+| **DistilBERT v2** | titre | 0.627 | 0.548 | 0.432 | 0.733 |
+| | **titre et corps** | **0.715** | **0.613** | **0.499** | **0.849** |
+
+Ces scores ne se comparent pas à ceux du Lab 1 : les questions et le nombre de tags sont différents.
+
+### Choix
+
+- **Données** : [`mikex86/stackoverflow-posts`](https://huggingface.co/datasets/mikex86/stackoverflow-posts) (CC BY-SA), figé à une révision. Le script lit un bloc dans un fichier sur trois, donc toutes les années, sans télécharger les 34 Go. Les années récentes pèsent jusqu'à 3 fois plus.
+- **Corps facultatif** : à chaque époque, chaque question est lue avec ou sans son corps, au hasard. Un seul modèle sait donc répondre dans les deux cas.
+- **Seuil de décision** : 0,35, choisi sur la validation.
+- **Régression logistique** : ajustée par descente de gradient stochastique, car `liblinear`, utilisé dans le POC, prend plusieurs minutes par tag à cette échelle.
+
+Limites : les 200 tags couvrent 54 % des usages de tags de l'échantillon, et les données s'arrêtent fin 2022.
+
+### Reproduire
+
+| Fichier | Rôle |
+|---|---|
+| [`Lab1/TRAIN_V2.ipynb`](Lab1/TRAIN_V2.ipynb) | Entraînement de DistilBERT, évaluation et publication, sur Google Colab avec un GPU T4 |
+| [`Lab1/build_dataset.py`](Lab1/build_dataset.py) | Construit `Lab1/data/` (non versionné), toujours avec les mêmes découpages |
+| [`Lab1/train_tfidf.py`](Lab1/train_tfidf.py) | Modèle ML, sur CPU ; scores dans `tfidf_v2_results.json` |
+| [`Lab1/evaluation.py`](Lab1/evaluation.py) | Métriques et comparaison sur les tags communs |
+
+Les scores de DistilBERT sont publiés avec le modèle, dans [`results.json`](https://huggingface.co/AdrienZbra/so-tags-distilbert-v2/blob/main/results.json).
+
 ## TP2 : checkpoints du modèle DL et API de prédiction
 
 Le TP2 part du POC du Lab 1. Il ajoute des checkpoints à l'entraînement de DistilBERT et une API qui sert le modèle, avec un endpoint pour une question et un endpoint pour un lot.
@@ -72,7 +132,7 @@ Avant ce TP, nous avons installé et lancé le dépôt d'un autre étudiant pour
 | Fichier | Rôle |
 |---|---|
 | [`Lab1/tag_model.py`](Lab1/tag_model.py) | Modèle DistilBERT, entraînement avec checkpoints, export et chargement pour l'inférence. Il est partagé par le notebook et l'API. |
-| [`Lab1/api.py`](Lab1/api.py) | API FastAPI : `GET /health`, `POST /predict`, `POST /predict/batch` |
+| [`Lab1/api.py`](Lab1/api.py) | API FastAPI : `GET /health`, `GET /info`, `POST /predict`, `POST /predict/batch`, `POST /explain` |
 | [`Lab1/test_api.py`](Lab1/test_api.py) | Tests de l'API avec un faux modèle, qui tournent sans GPU ni poids |
 | [`Lab1/requirements.txt`](Lab1/requirements.txt) | Dépendances |
 
@@ -94,47 +154,50 @@ Les dossiers `checkpoints/` et `models/` pèsent plusieurs centaines de Mo et ne
 ```bash
 cd Lab1
 pip install -r requirements.txt
-# exécuter d'abord le notebook pour produire models/distilbert_tags/
-uvicorn api:app --port 8000
+hf download AdrienZbra/so-tags-distilbert-v2 --local-dir models/so_tags_v2
+MODEL_DIR=models/so_tags_v2 uvicorn api:app --port 8000
 ```
 
-La documentation interactive est sur http://localhost:8000/docs. Pour charger un modèle situé ailleurs, définir la variable d'environnement `MODEL_DIR`.
+La documentation interactive est sur http://localhost:8000/docs. Sans la variable d'environnement `MODEL_DIR`, l'API charge `models/distilbert_tags/`, le modèle v1 exporté par `POC.ipynb`. Sous PowerShell, la définir avant, avec `$env:MODEL_DIR = 'models/so_tags_v2'`.
 
-**Une question** : `POST /predict`
+**Une question** : `POST /predict`. Le champ `body` est facultatif.
 
 ```bash
 curl -X POST localhost:8000/predict -H "Content-Type: application/json" \
-     -d '{"title": "How to parse JSON in Python?"}'
+     -d '{"title": "How to parse JSON in Python?", "body": ""}'
 ```
 
 ```json
 {"title": "How to parse JSON in Python?",
- "tags": ["python"],
- "top": [{"tag": "python", "score": 0.9926},
-         {"tag": "javascript", "score": 0.0929},
-         {"tag": "java", "score": 0.0897}]}
+ "tags": ["json", "python", "parsing"],
+ "top": [{"tag": "json", "score": 0.977},
+         {"tag": "python", "score": 0.9208},
+         {"tag": "parsing", "score": 0.3585}, ...]}
 ```
 
-**Un lot** : `POST /predict/batch`, de 1 à 256 titres. Les prédictions sont renvoyées dans l'ordre des titres.
+**Un lot** : `POST /predict/batch`, de 1 à 256 titres, sans corps. Les prédictions sont renvoyées dans l'ordre des titres, sous la clé `predictions`.
 
 ```bash
 curl -X POST localhost:8000/predict/batch -H "Content-Type: application/json" \
      -d '{"titles": ["LINQ group by in C#", "How to center a div with CSS?"]}'
 ```
 
-```json
-{"predictions": [
-  {"title": "LINQ group by in C#",
-   "tags": ["c#", "linq"],
-   "top": [{"tag": "c#", "score": 0.9786}, {"tag": "linq", "score": 0.8652}, {"tag": ".net", "score": 0.4685}]},
-  {"title": "How to center a div with CSS?",
-   "tags": ["css", "html"],
-   "top": [{"tag": "css", "score": 0.9657}, {"tag": "html", "score": 0.6245}, {"tag": "javascript", "score": 0.3391}]}
-]}
+**Une explication** : `POST /explain`, pour 1 à 10 tags et un titre de 40 mots au plus. Chaque mot du titre est retiré à tour de rôle : `weights` donne la baisse du score du tag, mot par mot.
+
+```bash
+curl -X POST localhost:8000/explain -H "Content-Type: application/json" \
+     -d '{"title": "LINQ group by in C#", "tags": ["linq"]}'
 ```
 
+```json
+{"words": ["LINQ", "group", "by", "in", "C#"],
+ "tags": [{"tag": "linq", "score": 0.9546, "weights": [0.711, 0.0252, 0.0156, -0.0033, -0.0147]}]}
+```
+
+**Le modèle chargé** : `GET /info` renvoie son seuil de décision, ses tags, et s'il lit le corps.
+
 - `tags` contient les tags dont le score dépasse le seuil choisi en validation. La liste peut être vide.
-- `top` contient les 3 tags les plus probables avec leur score.
+- `top` contient les 10 tags les plus probables avec leur score.
 - Un titre vide ou un lot vide, ou de plus de 256 titres, renvoie une erreur `422`.
 
 ### Tests
@@ -154,9 +217,15 @@ uvicorn api:app --port 8000          # terminal 1 : l'API
 streamlit run streamlit_app.py       # terminal 2 : la page, sur http://localhost:8501
 ```
 
-- **Une question** : un titre donne les tags retenus et le top 3, avec une barre par score.
-- **Lot de titres** : un titre par ligne, ou un fichier CSV avec une colonne `title` (sinon la première colonne est utilisée). Les titres sont envoyés à l'API par paquets de 32, avec une barre de progression. Les résultats s'affichent dans un tableau qu'on peut télécharger en CSV.
-- **Barre latérale** : l'état de l'API, vérifié avec `GET /health`.
+- **Seuil d'affichage** : les tags dont le score est inférieur sont masqués. Il vaut au départ le seuil du modèle, et le déplacer ne rappelle pas l'API.
+- **Une question** : un titre, et un corps si le modèle le lit, donnent les tags suggérés et leurs scores.
+- **Question au hasard** : tirée de 500 posts du jeu de test v2 (`question_library.json`, produit par `build_library.py`). Après la prédiction, la page affiche les vrais tags et la part trouvée par le modèle.
+- **Expliquer ces tags** : les mots du titre sont surlignés selon leur influence sur chaque tag.
+- **Lot de titres** : un titre par ligne, ou un fichier CSV avec une colonne `title` (sinon la première colonne est utilisée). Les titres sont envoyés à l'API par paquets de 32, avec une barre de progression. La page affiche les tags les plus fréquents et un tableau qu'on peut télécharger en CSV.
+- **Historique** : les 15 dernières questions de la session, à rouvrir d'un clic.
+- **Barre latérale** : l'état de l'API, vérifié avec `GET /info`, et l'historique.
+
+Le thème ([`Lab1/ink.py`](Lab1/ink.py)) s'inspire du jeu Splatoon : deux encres tirées au hasard à chaque session, parmi quatre duos. Tout est dessiné en CSS et en SVG, sans logo, personnage ni police du jeu.
 
 Par défaut, la page appelle `http://127.0.0.1:8000`. Pour une autre adresse, définir la variable d'environnement `API_URL`. On évite `localhost` : sous Windows, ce nom est d'abord résolu en IPv6 alors qu'uvicorn n'écoute qu'en IPv4, et chaque appel prend alors 2 secondes de plus.
 
@@ -180,11 +249,11 @@ L'API et la page Streamlit sont livrées dans deux images Docker et déployées 
 
 ### Le modèle sur Hugging Face
 
-Le modèle n'est pas dans Git (voir plus haut). Le dossier exporté est publié sur le dépôt public [`Adezbraaaa/so-tags-distilbert`](https://huggingface.co/Adezbraaaa/so-tags-distilbert), et l'image de l'API le télécharge pendant le build (argument `HF_REPO`).
+Le modèle n'est pas dans Git (voir plus haut). Le dossier exporté est publié sur le dépôt public [`AdrienZbra/so-tags-distilbert-v2`](https://huggingface.co/AdrienZbra/so-tags-distilbert-v2), et l'image de l'API le télécharge pendant le build (argument `HF_REPO`). Pour revenir au modèle v1, donner `Adezbraaaa/so-tags-distilbert` : l'API et la page acceptent les deux.
 
 ### Tenir dans 512 Mo de RAM
 
-Une instance gratuite de Render a 512 Mo de mémoire. En float32, l'API en consommait environ 760.
+Les mesures de cette partie ont été faites avec le modèle v1. Une instance gratuite de Render a 512 Mo de mémoire. En float32, l'API en consommait environ 760.
 
 | Variante | F1 micro | F1 macro | Precision@3 | Taille | Verdict |
 |---|---|---|---|---|---|
@@ -208,7 +277,7 @@ tm.export(p.model, p.tok, p.tags, p.threshold, 'models/distilbert_tags_bf16')
 
 ```bash
 cd Lab1
-docker build -f Dockerfile.api --build-arg HF_REPO=Adezbraaaa/so-tags-distilbert -t so-tags-api .
+docker build -f Dockerfile.api --build-arg HF_REPO=AdrienZbra/so-tags-distilbert-v2 -t so-tags-api .
 docker build -f Dockerfile.app -t so-tags-app .
 docker run -d -p 8000:8000 --memory=512m so-tags-api
 docker run -d -p 8501:8501 -e API_URL=http://host.docker.internal:8000 so-tags-app
@@ -218,7 +287,7 @@ docker run -d -p 8501:8501 -e API_URL=http://host.docker.internal:8000 so-tags-a
 
 1. Dans le tableau de bord Render : **New > Blueprint**, puis choisir ce dépôt GitHub. Render lit `render.yaml` et crée les services `so-tags-api` et `so-tags-app`.
 2. Renseigner les deux variables demandées :
-   - `HF_REPO` : `Adezbraaaa/so-tags-distilbert`
+   - `HF_REPO` : `AdrienZbra/so-tags-distilbert-v2`
    - `API_URL` : l'URL publique de l'API, par exemple `https://so-tags-api.onrender.com`. Les instances gratuites n'ont pas accès au réseau privé de Render.
 3. Chaque push sur `main` redéploie le service concerné. Le filtre `buildFilter` évite de reconstruire l'API quand seule la page change.
 

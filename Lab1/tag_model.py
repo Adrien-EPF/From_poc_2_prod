@@ -15,6 +15,8 @@ from transformers import AutoConfig, AutoModel, AutoTokenizer
 NAME = 'distilbert-base-uncased'
 MAX_LEN = 32      # v1: titles only
 MAX_LEN_V2 = 128  # v2: title, then the beginning of the body
+BODY_CHARS = 1000  # bodies are cut there in the v2 dataset, so at inference too
+BATCH_TOKENS = 1024  # inference: 32 titles of 32 tokens, or 8 posts of 128
 
 
 class TagModel(nn.Module):
@@ -198,8 +200,9 @@ class TagPredictor:
             idx = [j for j, b in enumerate(bodies) if bool(b.strip()) == with_body]
             if idx:
                 I, A = encode(self.tok, [titles[j] for j in idx], self.max_len,
-                              [bodies[j] for j in idx] if with_body else None)
-                S[idx] = predict(self.model, I, A, self.dev, bs=32)  # small chunks bound the memory peak
+                              [bodies[j][:BODY_CHARS] for j in idx] if with_body else None)
+                # small chunks bound the memory peak, to fit in 512 MB
+                S[idx] = predict(self.model, I, A, self.dev, bs=max(1, BATCH_TOKENS // int(A.sum(1).max())))
         return S
 
     def predict(self, titles, bodies=None, top_k=10):
