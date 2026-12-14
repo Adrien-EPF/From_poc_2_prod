@@ -13,7 +13,8 @@ import torch.nn as nn
 from transformers import AutoConfig, AutoModel, AutoTokenizer
 
 NAME = 'distilbert-base-uncased'
-MAX_LEN = 32
+MAX_LEN = 32      # v1: titles only
+MAX_LEN_V2 = 128  # v2: title, then the beginning of the body
 
 
 class TagModel(nn.Module):
@@ -29,9 +30,18 @@ class TagModel(nn.Module):
         return self.h(self.b(input_ids=i, attention_mask=a).last_hidden_state[:, 0])
 
 
-def encode(tok, titles, max_len=MAX_LEN):
-    e = tok(list(titles), padding='max_length', truncation=True, max_length=max_len, return_tensors='pt')
+def encode(tok, titles, max_len=MAX_LEN, bodies=None):
+    """Token ids and attention mask, padded to max_len. With bodies: [CLS] title [SEP] body [SEP],
+    the longest of the two being cut first."""
+    pair = [list(titles)] if bodies is None else [list(titles), list(bodies)]
+    e = tok(*pair, padding='max_length', truncation=True, max_length=max_len, return_tensors='pt')
     return e['input_ids'], e['attention_mask']
+
+
+def _trim(i, a):
+    """Drop the columns that are padding for the whole batch (padding is on the right)."""
+    n = max(int(a.sum(1).max()), 1)
+    return i[:, :n], a[:, :n]
 
 
 def predict(model, I, A, dev, bs=128):
@@ -40,7 +50,10 @@ def predict(model, I, A, dev, bs=128):
     out = []
     with torch.no_grad():
         for i in range(0, len(I), bs):
-            out.append(torch.sigmoid(model(I[i:i + bs].to(dev), A[i:i + bs].to(dev))).float().cpu().numpy())
+            ib, ab = _trim(I[i:i + bs], A[i:i + bs])
+            with torch.autocast('cuda', dtype=torch.float16, enabled=str(dev).startswith('cuda')):
+                logits = model(ib.to(dev), ab.to(dev))
+            out.append(torch.sigmoid(logits.float()).cpu().numpy())
     return np.vstack(out)
 
 
@@ -52,13 +65,17 @@ def _atomic_save(obj, path):
 
 
 def train(model, Itr, Atr, Ytr, Iva, Ava, val_score, ckpt_dir, dev,
-          epochs=6, bs=32, lrs=(5e-5, 1e-3), pos_weight=None, resume=True):
+          epochs=6, bs=32, lrs=(5e-5, 1e-3), pos_weight=None, resume=True, alt=None):
     """Fine-tune `model`, saving checkpoints in `ckpt_dir` after every epoch.
 
     - last.pt: model, optimizer, scheduler, RNG state, epoch, history. With
       resume=True an interrupted run restarts from the next epoch.
     - best.pt: weights of the epoch with the best `val_score(probas_val)`.
     At the end, the model holds the best weights. Returns the history per epoch.
+
+    alt: a second encoding (I, A) of the same posts, e.g. without the body. At each epoch,
+    every post is read from one encoding or the other at random, so the model learns both.
+    On a GPU, training runs in mixed precision.
     """
     os.makedirs(ckpt_dir, exist_ok=True)
     last_p, best_p = os.path.join(ckpt_dir, 'last.pt'), os.path.join(ckpt_dir, 'best.pt')
@@ -69,6 +86,8 @@ def train(model, Itr, Atr, Ytr, Iva, Ava, val_score, ckpt_dir, dev,
     pw = None if pos_weight is None else torch.tensor(pos_weight, dtype=torch.float32).to(dev)
     lossf = nn.BCEWithLogitsLoss(pos_weight=pw)
     Yt = torch.tensor(Ytr, dtype=torch.float32)
+    cuda = str(dev).startswith('cuda')
+    scaler = torch.amp.GradScaler('cuda', enabled=cuda)
 
     start, best_f, history = 0, -1.0, []
     if resume and os.path.exists(last_p):
@@ -76,6 +95,8 @@ def train(model, Itr, Atr, Ytr, Iva, Ava, val_score, ckpt_dir, dev,
         model.load_state_dict(ck['model'])
         opt.load_state_dict(ck['opt'])
         sched.load_state_dict(ck['sched'])
+        if 'scaler' in ck and cuda:
+            scaler.load_state_dict(ck['scaler'])
         torch.set_rng_state(ck['rng'])
         start, best_f, history = ck['epoch'], ck['best_f1'], ck['history']
         print('reprise depuis %s : époque %d/%d, meilleur F1 val %.4f' % (last_p, start + 1, epochs, best_f))
@@ -86,12 +107,23 @@ def train(model, Itr, Atr, Ytr, Iva, Ava, val_score, ckpt_dir, dev,
         tl, t0 = 0.0, time.time()
         for i in range(0, len(Itr), bs):
             b = perm[i:i + bs]
+            ib, ab = Itr[b], Atr[b]
+            if alt is not None:
+                use_alt = (torch.rand(len(b)) < 0.5)[:, None]
+                ib, ab = torch.where(use_alt, alt[0][b], ib), torch.where(use_alt, alt[1][b], ab)
+            ib, ab = _trim(ib, ab)
             opt.zero_grad()
-            l = lossf(model(Itr[b].to(dev), Atr[b].to(dev)), Yt[b].to(dev))
-            l.backward()
-            opt.step()
+            with torch.autocast('cuda', dtype=torch.float16, enabled=cuda):
+                l = lossf(model(ib.to(dev), ab.to(dev)), Yt[b].to(dev))
+            scaler.scale(l).backward()
+            scaler.step(opt)
+            scaler.update()
             sched.step()
             tl += l.item() * len(b)
+            done = i // bs + 1
+            if done % 500 == 0:
+                print('  epoch %d, batch %d/%d, loss %.4f (%.0fs)' % (
+                    ep + 1, done, steps, tl / (i + len(b)), time.time() - t0), flush=True)
         f = val_score(predict(model, Iva, Ava, dev))
         history.append({'epoch': ep + 1, 'loss': tl / len(Itr), 'val_f1_micro': f})
         print('epoch %d loss %.4f val F1micro %.4f (%.0fs)' % (ep + 1, tl / len(Itr), f, time.time() - t0))
@@ -99,14 +131,14 @@ def train(model, Itr, Atr, Ytr, Iva, Ava, val_score, ckpt_dir, dev,
             best_f = f
             _atomic_save(model.state_dict(), best_p)
         _atomic_save({'model': model.state_dict(), 'opt': opt.state_dict(), 'sched': sched.state_dict(),
-                      'rng': torch.get_rng_state(), 'epoch': ep + 1, 'best_f1': best_f,
+                      'scaler': scaler.state_dict(), 'rng': torch.get_rng_state(), 'epoch': ep + 1, 'best_f1': best_f,
                       'history': history}, last_p)
 
     model.load_state_dict(torch.load(best_p, map_location=dev, weights_only=True))
     return history
 
 
-def export(model, tok, tags, threshold, out_dir, dtype=torch.bfloat16):
+def export(model, tok, tags, threshold, out_dir, dtype=torch.bfloat16, max_len=MAX_LEN, uses_body=False):
     """Write a self-contained model directory, loadable offline by TagPredictor.
 
     Weights are stored in bfloat16 by default: half the size and memory of float32,
@@ -120,16 +152,18 @@ def export(model, tok, tags, threshold, out_dir, dtype=torch.bfloat16):
     model.b.config.save_pretrained(out_dir)
     tok.save_pretrained(out_dir)
     with open(os.path.join(out_dir, 'metadata.json'), 'w', encoding='utf-8') as f:
-        json.dump({'tags': list(tags), 'threshold': float(threshold), 'max_length': MAX_LEN}, f, indent=2)
+        json.dump({'tags': list(tags), 'threshold': float(threshold), 'max_length': max_len,
+                   'uses_body': uses_body}, f, indent=2)
 
 
 class TagPredictor:
-    """Loads an exported model directory and suggests tags for titles."""
+    """Loads an exported model directory and suggests tags for posts."""
 
     def __init__(self, model_dir, device='cpu'):
         with open(os.path.join(model_dir, 'metadata.json'), encoding='utf-8') as f:
             meta = json.load(f)
         self.tags, self.threshold, self.max_len = meta['tags'], meta['threshold'], meta['max_length']
+        self.uses_body = meta.get('uses_body', False)  # absent from v1 exports
         self.dev = device
         self.tok = AutoTokenizer.from_pretrained(model_dir)
         # built on the meta device (no memory), then the saved tensors are used as is:
@@ -146,15 +180,38 @@ class TagPredictor:
         assert not left, 'not loaded from weights.pt: %s' % left
         self.model.to(device).eval()
 
-    def predict(self, titles, top_k=3):
-        """One dict per title: tags above the threshold, and the top_k tags with their scores."""
-        I, A = encode(self.tok, titles, self.max_len)
-        S = predict(self.model, I, A, self.dev, bs=32)  # small chunks bound the memory peak
+    def scores(self, titles, bodies=None):
+        """Scores (n_posts, n_tags). An empty body means title only; v1 models ignore bodies."""
+        bodies = [''] * len(titles) if bodies is None or not self.uses_body else bodies
+        S = np.empty((len(titles), len(self.tags)), dtype=np.float32)
+        # with or without a body, the input format differs: two groups
+        for with_body in (False, True):
+            idx = [j for j, b in enumerate(bodies) if bool(b.strip()) == with_body]
+            if idx:
+                I, A = encode(self.tok, [titles[j] for j in idx], self.max_len,
+                              [bodies[j] for j in idx] if with_body else None)
+                S[idx] = predict(self.model, I, A, self.dev, bs=32)  # small chunks bound the memory peak
+        return S
+
+    def predict(self, titles, bodies=None, top_k=10):
+        """One dict per post: tags above the threshold, and the top_k tags with their scores."""
         out = []
-        for s in S:
+        for s in self.scores(titles, bodies):
             order = np.argsort(-s)
             out.append({
                 'tags': [self.tags[j] for j in order if s[j] >= self.threshold],
                 'top': [{'tag': self.tags[j], 'score': round(float(s[j]), 4)} for j in order[:top_k]],
             })
         return out
+
+    def explain(self, title, body='', tags=()):
+        """Influence of each title word on each tag: the score drop when the word is removed."""
+        words = title.split()
+        variants = [' '.join(words[:k] + words[k + 1:]) for k in range(len(words))]
+        S = self.scores([title] + variants, [body] * (len(words) + 1))
+        out = []
+        for t in tags:
+            j = self.tags.index(t)
+            out.append({'tag': t, 'score': round(float(S[0, j]), 4),
+                        'weights': [round(float(S[0, j] - x), 4) for x in S[1:, j]]})
+        return {'words': words, 'tags': out}

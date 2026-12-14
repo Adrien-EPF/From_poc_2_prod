@@ -9,3 +9,6 @@ __pycache__/
 .pytest_cache/
 .ipynb_checkpoints/
 .venv/
+
+# v2 dataset, rebuilt by Lab1/build_dataset.py
+Lab1/data/

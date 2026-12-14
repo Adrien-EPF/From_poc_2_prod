@@ -5,9 +5,16 @@ import api
 
 
 class StubPredictor:
-    def predict(self, titles, top_k=3):
-        return [{'tags': ['python'] if 'python' in t.lower() else [],
-                 'top': [{'tag': 'python', 'score': 0.9}]} for t in titles]
+    tags, threshold, uses_body = ['python', 'json'], 0.4, True
+
+    def predict(self, titles, bodies=None, top_k=10):
+        bodies = bodies or [''] * len(titles)
+        return [{'tags': ['python'] if 'python' in (t + b).lower() else [],
+                 'top': [{'tag': 'python', 'score': 0.9}]} for t, b in zip(titles, bodies)]
+
+    def explain(self, title, body='', tags=()):
+        words = title.split()
+        return {'words': words, 'tags': [{'tag': t, 'score': 0.9, 'weights': [0.1] * len(words)} for t in tags]}
 
 
 api.app.dependency_overrides[api.get_predictor] = StubPredictor
@@ -43,3 +50,27 @@ def test_rejects_empty_or_oversized_batch():
     assert client.post('/predict/batch', json={'titles': []}).status_code == 422
     too_many = ['t'] * (api.MAX_BATCH + 1)
     assert client.post('/predict/batch', json={'titles': too_many}).status_code == 422
+
+
+def test_body_is_optional_and_used():
+    r = client.post('/predict', json={'title': 'Parse a file', 'body': 'I use Python 3'})
+    assert r.json()['tags'] == ['python']
+
+
+def test_info():
+    assert client.get('/info').json() == {'threshold': 0.4, 'uses_body': True, 'tags': ['python', 'json']}
+
+
+def test_explain_one_weight_per_word():
+    r = client.post('/explain', json={'title': 'Parse JSON in Python', 'tags': ['python', 'json']})
+    assert r.status_code == 200
+    e = r.json()
+    assert e['words'] == ['Parse', 'JSON', 'in', 'Python']
+    assert [t['tag'] for t in e['tags']] == ['python', 'json']
+    assert all(len(t['weights']) == 4 for t in e['tags'])
+
+
+def test_explain_rejects_unknown_tag_and_long_title():
+    assert client.post('/explain', json={'title': 'x', 'tags': ['cobol']}).status_code == 422
+    long = ' '.join(['w'] * (api.MAX_WORDS + 1))
+    assert client.post('/explain', json={'title': long, 'tags': ['python']}).status_code == 422
